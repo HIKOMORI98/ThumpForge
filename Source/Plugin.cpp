@@ -200,8 +200,39 @@ struct DragButton : TextButton
   void mouseDrag (const MouseEvent& e) override { if (e.getDistanceFromDragStart() > 6 && onDragOut) onDragOut(); }
 };
 
+struct Look : LookAndFeel_V4
+{
+  Look()
+  {
+    setColour (TextButton::buttonColourId, Colour (0xff342946));
+    setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
+    setColour (Label::textColourId, Colour (0xffd6cce6));
+  }
+  void drawRotarySlider (Graphics& g, int x, int y, int w, int h, float pos, float a0, float a1, Slider& s) override
+  {
+    auto box = Rectangle<int> (x, y, w, h).toFloat().reduced (7);
+    const float rad = jmin (box.getWidth(), box.getHeight()) / 2, a = a0 + pos * (a1 - a0);
+    auto c = box.getCentre();
+    PathStrokeType stroke (4.0f, PathStrokeType::curved, PathStrokeType::rounded);
+    Path back, value;
+    back.addCentredArc (c.x, c.y, rad, rad, 0, a0, a1, true);
+    value.addCentredArc (c.x, c.y, rad, rad, 0, a0, a, true);
+    g.setColour (Colour (0xff47395f)); g.strokePath (back, stroke);
+    g.setColour (s.findColour (Slider::rotarySliderFillColourId)); g.strokePath (value, stroke);
+    g.setColour (Colour (0xff342946)); g.fillEllipse (Rectangle<float> (rad * 1.45f, rad * 1.45f).withCentre (c));
+    g.setColour (Colours::white); g.drawLine ({ c, c.getPointOnCircumference (rad * 0.65f, a) }, 2.5f);
+  }
+  void drawButtonBackground (Graphics& g, Button& b, const Colour& col, bool over, bool down) override
+  {
+    g.setColour (col.brighter (down ? 0.35f : over ? 0.18f : 0.0f));
+    g.fillRoundedRectangle (b.getLocalBounds().toFloat(), 8);
+  }
+};
+
 struct Editor : AudioProcessorEditor, Timer, FileDragAndDropTarget
 {
+  Look look;
+  ~Editor() override { setLookAndFeel (nullptr); }
   TextButton styles[4] { TextButton ("Reverse bass"), TextButton ("Hard"), TextButton ("Short"), TextButton ("Tearout") };
   bool isInterestedInFileDrag (const StringArray& f) override { return File (f[0]).hasFileExtension ("wav;aif;aiff;flac"); }
   void filesDropped (const StringArray& f, int x, int) override { p.load (p.snareTab ? 3 : jlimit (0, 2, x * 3 / getWidth()), File (f[0])); }
@@ -247,12 +278,13 @@ struct Editor : AudioProcessorEditor, Timer, FileDragAndDropTarget
     {
       knobs[i].setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
       knobs[i].setTextBoxStyle (Slider::TextBoxBelow, false, 70, 18);
-      knobs[i].setColour (Slider::rotarySliderFillColourId, Colour (i < 5 ? 0xffff6b4a : 0xff4ac6ff));
+      knobs[i].setColour (Slider::rotarySliderFillColourId, Colour (i < 5 ? 0xffff7a59 : i < K ? 0xffa98bff : 0xffffd166));
       labels[i].setText (specs[i].name, dontSendNotification);
       labels[i].setJustificationType (Justification::centred);
       addAndMakeVisible (knobs[i]); addAndMakeVisible (labels[i]);
       att[i] = std::make_unique<AudioProcessorValueTreeState::SliderAttachment> (p.state, specs[i].id, knobs[i]);
-      knobs[i].setNumDecimalPlacesToDisplay (2);
+      knobs[i].textFromValueFunction = [] (double v) { return String (v, 2); };
+      knobs[i].updateText();
     }
     play.onClick = [this] { p.preview = true; };
     random.onClick = [this]
@@ -273,13 +305,14 @@ struct Editor : AudioProcessorEditor, Timer, FileDragAndDropTarget
     for (int i = 0; i < 2; ++i)
     {
       addAndMakeVisible (tabs[i]); tabs[i].onClick = [this, i] { showTab (i == 1); };
-      tabs[i].setColour (TextButton::buttonOnColourId, Colour (0xffb0432c));
+      tabs[i].setColour (TextButton::buttonOnColourId, Colour (0xffd9573b));
     }
     for (int i = 0; i < 6; ++i)
     {
       addAndMakeVisible (arrows[i]); arrows[i].setButtonText (i % 2 ? ">" : "<");
       arrows[i].onClick = [this, i] { p.step (p.snareTab ? 3 : i / 2, i % 2 ? 1 : -1); };
     }
+    setLookAndFeel (&look);
     setSize (750, 560);
     showTab (p.snareTab);
     startTimerHz (30);
@@ -305,39 +338,49 @@ struct Editor : AudioProcessorEditor, Timer, FileDragAndDropTarget
   }
   void paint (Graphics& g) override
   {
-    g.fillAll (Colour (0xff1c1f2b));
-    Rectangle<float> r (15, 50, getWidth() - 30.0f, 200);
-    g.setColour (Colour (0xff282c3d)); g.fillRoundedRectangle (r, 6);
-    g.setColour (Colours::white);
-    g.setFont (22.0f); g.drawText ("Thump Forge", 15, 10, 200, 30, Justification::left);
+    g.fillAll (Colour (0xff17121f));
+    const bool snare = p.snareTab;
     auto k = p.kick();
-    g.setFont (14.0f);
-    g.drawText (MidiMessage::getMidiNoteName (p.note, true, true, 4) + "  |  " + String (p.bpm.load(), 1) + " BPM",
-                160, 10, 160, 30, Justification::left);
-    static const char* names[] = { "Punch", "Click", "Tail" };
-    for (int i = 0; i < 3 && ! p.snareTab; ++i)
-    {
-      auto* s = p.slot[i].load();
-      g.drawText (String (names[i]) + ": " + (s ? File (s->path).getFileName() : String ("drop a sample")),
-                  40 + i * 240, 225, 190, 20, Justification::centred);
-    }
-    if (p.snareTab)
-    {
-      auto* s = p.slot[3].load();
-      g.drawText ("Snare: " + (s ? File (s->path).getFileName() : String ("drop a sample")),
-                  280, 225, 190, 20, Justification::centred);
-    }
-    const int w = (int) r.getWidth();
+    Rectangle<float> r (15, 50, getWidth() - 30.0f, 200);
+    g.setColour (Colour (0xff221a2f)); g.fillRoundedRectangle (r, 10);
+    g.setColour (Colour (0xff3a2e4f));
+    for (int i = 1; i < 8; ++i) g.drawVerticalLine ((int) (r.getX() + r.getWidth() * i / 8), 56, 216);
+    g.drawHorizontalLine (135, r.getX() + 6, r.getRight() - 6);
+
+    g.setGradientFill (ColourGradient (Colour (snare ? 0xffffd166 : 0xffff7a59), r.getX(), 0,
+                                       Colour (snare ? 0xffff7a59 : 0xffa98bff), r.getRight(), 0, false));
+    const int w = (int) r.getWidth() - 12;
     for (int x = 0; x < w; ++x)
     {
       float lo = 0, hi = 0;
       for (int j = 0; j < 32; ++j)
       {
         double u = (x + j / 32.0) / w;
-        float s = p.snareTab ? snareAt (k, u * snareDur (k)) : kickAt (k, u * k.len);
-        lo = jmin (lo, s); hi = jmax (hi, s);
+        float v = snare ? snareAt (k, u * snareDur (k)) : kickAt (k, u * k.len);
+        lo = jmin (lo, v); hi = jmax (hi, v);
       }
-      g.drawVerticalLine ((int) r.getX() + x, r.getCentreY() - hi * 95, r.getCentreY() - lo * 95 + 1);
+      g.drawVerticalLine ((int) r.getX() + 6 + x, 135 - hi * 78, 135 - lo * 78 + 1);
+    }
+
+    for (int i = 0; i < N; ++i)
+      if (knobs[i].isVisible())
+      {
+        g.setColour (Colour (0xff221a2f));
+        g.fillRoundedRectangle (labels[i].getBounds().getUnion (knobs[i].getBounds()).reduced (3).toFloat(), 10);
+      }
+
+    g.setColour (Colours::white);
+    g.setFont (22.0f); g.drawText ("Thump Forge", 15, 10, 140, 30, Justification::left);
+    g.setFont (13.0f);
+    g.setColour (Colour (0xffd6cce6));
+    g.drawText (MidiMessage::getMidiNoteName (p.note, true, true, 4) + "  |  " + String (p.bpm.load(), 1) + " BPM",
+                160, 10, 160, 30, Justification::left);
+    static const char* names[] = { "Punch", "Click", "Tail", "Snare" };
+    for (int i = snare ? 3 : 0; i < (snare ? 4 : 3); ++i)
+    {
+      auto* smp = p.slot[i].load();
+      g.drawText (String (names[i]) + ": " + (smp ? File (smp->path).getFileName() : String ("drop a sample")),
+                  snare ? 280 : 40 + i * 240, 225, 190, 20, Justification::centred);
     }
   }
   void resized() override
